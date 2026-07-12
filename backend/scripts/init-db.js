@@ -124,6 +124,7 @@ async function initDatabase() {
       category VARCHAR(100),
       price DECIMAL(12,2) DEFAULT 0,
       cost DECIMAL(12,2) DEFAULT 0,
+      barcode VARCHAR(100) DEFAULT '',
       stock INT DEFAULT 0,
       status ENUM('Active', 'Inactive', 'Discontinued') DEFAULT 'Active',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -311,6 +312,107 @@ async function initDatabase() {
     )
   `);
   console.log('  ✓ settings');
+
+  // ── CUSTOMERS ──
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS customers (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      email VARCHAR(255) DEFAULT '',
+      phone VARCHAR(50) DEFAULT '',
+      address TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+  console.log('  ✓ customers');
+
+  // ── SALES ──
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS sales (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      receipt_number VARCHAR(50) NOT NULL UNIQUE,
+      customer_name VARCHAR(255) DEFAULT 'Walk-in Customer',
+      subtotal DECIMAL(12,2) DEFAULT 0,
+      discount DECIMAL(12,2) DEFAULT 0,
+      discount_type VARCHAR(20) DEFAULT 'percentage',
+      tax DECIMAL(12,2) DEFAULT 0,
+      total DECIMAL(12,2) DEFAULT 0,
+      payment_method ENUM('Cash', 'GCash', 'Card') DEFAULT 'Cash',
+      amount_tendered DECIMAL(12,2) DEFAULT 0,
+      change_amount DECIMAL(12,2) DEFAULT 0,
+      status ENUM('Completed', 'Voided') DEFAULT 'Completed',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+  console.log('  ✓ sales');
+
+  // ── SALES ITEMS ──
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS sales_items (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      sale_id INT NOT NULL,
+      sku VARCHAR(50) NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      quantity INT NOT NULL DEFAULT 1,
+      unit_price DECIMAL(12,2) NOT NULL DEFAULT 0,
+      total_price DECIMAL(12,2) NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+    )
+  `);
+  console.log('  ✓ sales_items');
+
+  // ── PAYMENTS ──
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS payments (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      sale_id INT NOT NULL,
+      payment_method ENUM('Cash', 'GCash', 'Card') NOT NULL,
+      amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+      reference_number VARCHAR(100) DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+    )
+  `);
+  console.log('  ✓ payments');
+
+  // ── RESERVATIONS ──
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS reservations (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      reservation_number VARCHAR(50) NOT NULL UNIQUE,
+      customer_id INT,
+      customer_name VARCHAR(255) NOT NULL,
+      customer_email VARCHAR(255) DEFAULT '',
+      customer_phone VARCHAR(50) DEFAULT '',
+      reservation_date DATE NOT NULL,
+      pickup_date DATE,
+      notes TEXT,
+      status ENUM('Pending', 'Confirmed', 'Ready', 'Completed', 'Cancelled') DEFAULT 'Pending',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL
+    )
+  `);
+  console.log('  ✓ reservations');
+
+  // ── RESERVATION ITEMS ──
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS reservation_items (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      reservation_id INT NOT NULL,
+      sku VARCHAR(50) NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      quantity INT NOT NULL DEFAULT 1,
+      unit_price DECIMAL(12,2) NOT NULL DEFAULT 0,
+      total_price DECIMAL(12,2) NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (reservation_id) REFERENCES reservations(id) ON DELETE CASCADE
+    )
+  `);
+  console.log('  ✓ reservation_items');
 
   console.log('\n✓ All tables created successfully!\n');
   await conn.end();

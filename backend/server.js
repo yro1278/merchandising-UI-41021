@@ -37,6 +37,8 @@ app.use('/api/cloud', require('./routes/cloudRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
 app.use('/api/settings', require('./routes/settingsRoutes'));
+app.use('/api/pos', require('./routes/posRoutes'));
+app.use('/api/reservations', require('./routes/reservationRoutes'));
 
 // Health check
 app.get('/api/health', (_req, res) => {

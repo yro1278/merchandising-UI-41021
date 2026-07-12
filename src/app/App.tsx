@@ -10,6 +10,7 @@ import {
   Target, Clock, Calendar, RefreshCw, Eye, Printer, Mail,
   PackageOpen, BarChart3, Users, Database, LogOut, Moon, Sun,
   Minus, ChevronsUpDown, Info, Layers, PieChart, LineChart, X,
+  CreditCard, QrCode, Receipt, CalendarClock, UserPlus, ListOrdered,
 } from "lucide-react";
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -38,7 +39,8 @@ const INFO = "#3B82F6";
 type NavKey =
   | "dashboard" | "sales" | "inventory" | "merchandise"
   | "suppliers" | "evaluation" | "purchase-orders"
-  | "reports" | "kpi" | "bi" | "cloud" | "users" | "audit" | "settings";
+  | "reports" | "kpi" | "bi" | "cloud" | "users" | "audit" | "settings"
+  | "pos" | "reservations";
 
 // ─── DATA HOOK ────────────────────────────────────────────────────────────────
 const pieColors = [V, "#7C3AED", "#A78BFA", "#C4B5FD", "#DDD6FE"];
@@ -63,6 +65,9 @@ function useData(isAuthed: boolean) {
   const [scheduledReports, setScheduledReports] = useState<any[]>([]);
   const [cloudStats, setCloudStats] = useState<any>(null);
   const [cloudBackups, setCloudBackups] = useState<any[]>([]);
+  const [posProducts, setPosProducts] = useState<any[]>([]);
+  const [posSales, setPosSales] = useState<any[]>([]);
+  const [reservations, setReservations] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   const refresh = async () => {
@@ -85,6 +90,9 @@ function useData(isAuthed: boolean) {
         apiFetch<any[]>('/reports/scheduled').catch(() => []),
         apiFetch<any>('/cloud/stats').catch(() => null),
         apiFetch<any[]>('/cloud/backups').catch(() => []),
+        apiFetch<any[]>('/pos/products').catch(() => []),
+        apiFetch<any[]>('/pos/sales').catch(() => []),
+        apiFetch<any[]>('/reservations').catch(() => []),
       ]);
       setSalesTrend(trend);
       setCategoryData(cats);
@@ -103,13 +111,16 @@ function useData(isAuthed: boolean) {
       setScheduledReports(schReports);
       setCloudStats(cStats);
       setCloudBackups(cBackups);
+      setPosProducts(prods);
+      setPosSales(salesList);
+      setReservations(resList);
     } catch(e) { console.error('Failed to load data', e); }
     setLoading(false);
   };
 
   useEffect(() => { if (isAuthed && getToken()) refresh(); else setLoading(false); }, [isAuthed]);
 
-  return { salesTrendData, categoryData, topProducts, purchaseOrders, inventoryItems, auditLogs, biInsights, kpis, users, supplierMetrics, merchandise, salesTransactions, settings, reportTypes, scheduledReports, cloudStats, cloudBackups, pieColors, loading, refresh };
+  return { salesTrendData, categoryData, topProducts, purchaseOrders, inventoryItems, auditLogs, biInsights, kpis, users, supplierMetrics, merchandise, salesTransactions, settings, reportTypes, scheduledReports, cloudStats, cloudBackups, posProducts, posSales, reservations, pieColors, loading, refresh };
 }
 
 // ─── LOGIN FORM ──────────────────────────────────────────────────────────────
@@ -187,6 +198,8 @@ const navGroups = [
     label: "Main",
     items: [
       { key: "dashboard" as NavKey, icon: LayoutDashboard, label: "Dashboard" },
+      { key: "pos" as NavKey, icon: CreditCard, label: "Point of Sale" },
+      { key: "reservations" as NavKey, icon: CalendarClock, label: "Reservations" },
       { key: "sales" as NavKey, icon: ShoppingCart, label: "Sales Management" },
       { key: "inventory" as NavKey, icon: Package, label: "Inventory" },
       { key: "merchandise" as NavKey, icon: Tag, label: "Merchandise" },
@@ -271,6 +284,9 @@ const statusCfg: Record<string, { bg: string; text: string; dot: string }> = {
   Draft:       { bg: "#F9FAFB", text: "#6B7280", dot: "#D1D5DB" },
   Success:     { bg: "#F0FDF4", text: "#15803D", dot: SUCCESS },
   Failed:      { bg: "#FEF2F2", text: "#991B1B", dot: ERROR },
+  Completed:   { bg: "#F0FDF4", text: "#15803D", dot: SUCCESS },
+  Voided:      { bg: "#FEF2F2", text: "#991B1B", dot: ERROR },
+  Ready:       { bg: "#EFF6FF", text: "#1D4ED8", dot: INFO },
 };
 
 function StatusBadge({ label }: { label: string }) {
@@ -1693,6 +1709,568 @@ function SettingsPage({ data }: { data: ReturnType<typeof useData> }) {
   );
 }
 
+function PosPage({ data }: { data: ReturnType<typeof useData> }) {
+  const { posProducts, posSales, merchandise, refresh } = data;
+  const [search, setSearch] = useState('');
+  const [cart, setCart] = useState<any[]>([]);
+  const [customerName, setCustomerName] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'GCash' | 'Card'>('Cash');
+  const [discount, setDiscount] = useState(0);
+  const [discountType, setDiscountType] = useState<'percentage' | 'fixed'>('percentage');
+  const [amountTendered, setAmountTendered] = useState('');
+  const [showReceipt, setShowReceipt] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [products, setProducts] = useState<any[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [activeTab, setActiveTab] = useState<'pos' | 'history' | 'reports'>('pos');
+
+  const loadProducts = async () => {
+    setLoadingProducts(true);
+    try {
+      const data = await apiFetch<any[]>('/pos/products');
+      setProducts(data);
+    } catch { setProducts([]); }
+    setLoadingProducts(false);
+  };
+
+  useEffect(() => { loadProducts(); }, []);
+
+  const filteredProducts = products.filter(p =>
+    !search || p.name?.toLowerCase().includes(search.toLowerCase()) ||
+    p.sku?.toLowerCase().includes(search.toLowerCase()) ||
+    p.barcode?.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const addToCart = (product: any) => {
+    setCart(prev => {
+      const existing = prev.find(item => item.sku === product.sku);
+      if (existing) {
+        return prev.map(item =>
+          item.sku === product.sku ? { ...item, quantity: item.quantity + 1, total_price: (item.quantity + 1) * item.unit_price } : item
+        );
+      }
+      return [...prev, {
+        sku: product.sku, name: product.name,
+        unit_price: parseFloat(product.price), quantity: 1,
+        total_price: parseFloat(product.price), stock: product.available_stock ?? product.stock,
+      }];
+    });
+  };
+
+  const updateQty = (sku: string, qty: number) => {
+    if (qty <= 0) { setCart(prev => prev.filter(i => i.sku !== sku)); return; }
+    setCart(prev => prev.map(item =>
+      item.sku === sku ? { ...item, quantity: qty, total_price: qty * item.unit_price } : item
+    ));
+  };
+
+  const removeFromCart = (sku: string) => setCart(prev => prev.filter(i => i.sku !== sku));
+
+  const subtotal = cart.reduce((sum, i) => sum + i.total_price, 0);
+  const discountAmt = discountType === 'fixed' ? discount : subtotal * (discount / 100);
+  const afterDiscount = Math.max(0, subtotal - discountAmt);
+  const tax = afterDiscount * 0.12;
+  const total = afterDiscount + tax;
+  const change = parseFloat(amountTendered) - total;
+
+  const handleCheckout = async () => {
+    if (!cart.length) return alert('Cart is empty');
+    if (paymentMethod === 'Cash' && (!amountTendered || parseFloat(amountTendered) < total)) {
+      return alert('Amount tendered must cover the total');
+    }
+    setBusy(true);
+    try {
+      const result = await apiFetch<any>('/pos/checkout', {
+        method: 'POST',
+        body: JSON.stringify({
+          customer_name: customerName || 'Walk-in Customer',
+          items: cart.map(i => ({ sku: i.sku, name: i.name, quantity: i.quantity, unit_price: i.unit_price, total_price: i.total_price })),
+          payment_method: paymentMethod,
+          amount_tendered: paymentMethod === 'Cash' ? parseFloat(amountTendered) : total,
+          discount, discount_type: discountType,
+        }),
+      });
+      setShowReceipt({ ...result, cart, subtotal, discount: discountAmt, tax, total, payment_method: paymentMethod, amount_tendered: paymentMethod === 'Cash' ? parseFloat(amountTendered) : total, change: paymentMethod === 'Cash' ? (parseFloat(amountTendered) - total) : 0, customer_name: customerName || 'Walk-in Customer' });
+      setCart([]);
+      setCustomerName('');
+      setAmountTendered('');
+      setDiscount(0);
+      loadProducts();
+      refresh();
+    } catch (err: any) { alert(err.message); }
+    setBusy(false);
+  };
+
+  const [historySearch, setHistorySearch] = useState('');
+  const [salesList, setSalesList] = useState<any[]>(posSales || []);
+
+  useEffect(() => { setSalesList(posSales || []); }, [posSales]);
+
+  const filteredSales = salesList.filter(s =>
+    !historySearch || s.receipt_number?.toLowerCase().includes(historySearch.toLowerCase()) ||
+    s.customer_name?.toLowerCase().includes(historySearch.toLowerCase())
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Point of Sale" subtitle="Product search, cart management, and checkout">
+        <div className="flex gap-1 bg-gray-100 rounded-xl p-1">
+          <button onClick={() => setActiveTab('pos')} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${activeTab === 'pos' ? 'bg-white shadow-sm' : ''}`} style={{ color: activeTab === 'pos' ? V : TX2 }}>POS Terminal</button>
+          <button onClick={() => setActiveTab('history')} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${activeTab === 'history' ? 'bg-white shadow-sm' : ''}`} style={{ color: activeTab === 'history' ? V : TX2 }}>Sales History</button>
+          <button onClick={() => setActiveTab('reports')} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${activeTab === 'reports' ? 'bg-white shadow-sm' : ''}`} style={{ color: activeTab === 'reports' ? V : TX2 }}>Reports</button>
+        </div>
+      </PageHeader>
+
+      {showReceipt && (
+        <Modal title="Sale Completed" onClose={() => setShowReceipt(null)}>
+          <div className="text-center space-y-3">
+            <div className="w-14 h-14 rounded-full bg-green-100 flex items-center justify-center mx-auto"><CheckCircle size={28} style={{ color: SUCCESS }} /></div>
+            <div>
+              <div className="text-lg font-bold" style={{ color: TX }}>Payment Successful</div>
+              <div className="text-xs mt-1" style={{ color: TX2 }}>Receipt #{showReceipt.data?.receipt_number}</div>
+            </div>
+            <div className="border-t pt-3 space-y-1 text-sm" style={{ borderColor: BD }}>
+              {showReceipt.cart?.map((item: any, i: number) => (
+                <div key={i} className="flex justify-between"><span style={{ color: TX2 }}>{item.name} x{item.quantity}</span><span style={{ color: TX }}>${(item.total_price).toFixed(2)}</span></div>
+              ))}
+              <div className="border-t pt-1 flex justify-between font-bold" style={{ borderColor: BD }}>
+                <span style={{ color: TX }}>Total</span><span style={{ color: V }}>${showReceipt.total.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-xs" style={{ color: TX2 }}>
+                <span>Paid via {showReceipt.payment_method}</span>
+                <span>Change: ${showReceipt.change.toFixed(2)}</span>
+              </div>
+            </div>
+            <div className="flex gap-2 justify-center">
+              <PrimaryBtn icon={Printer} onClick={() => window.print()}>Print Receipt</PrimaryBtn>
+              <SecondaryBtn onClick={() => setShowReceipt(null)}>Close</SecondaryBtn>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {activeTab === 'pos' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Products Panel */}
+          <Card className="lg:col-span-2" p={false}>
+            <div className="p-4 border-b flex items-center gap-3" style={{ borderColor: BD }}>
+              <div className="flex-1 flex items-center gap-2 border rounded-xl px-3 py-2 bg-white" style={{ borderColor: BD }}>
+                <Search size={14} style={{ color: TX2 }} />
+                <input placeholder="Search by name, SKU, or barcode…" value={search} onChange={e => setSearch(e.target.value)}
+                  className="bg-transparent text-sm focus:outline-none flex-1" style={{ color: TX }} aria-label="Search products" />
+              </div>
+            </div>
+            {loadingProducts ? (
+              <div className="flex items-center justify-center py-16"><div className="w-6 h-6 border-2 rounded-full animate-spin" style={{ borderColor: V, borderTopColor: 'transparent' }} /></div>
+            ) : (
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 p-4 max-h-[500px] overflow-y-auto">
+                {filteredProducts.map((p) => (
+                  <button key={p.sku} onClick={() => addToCart(p)}
+                    className="text-left rounded-xl p-3 border transition-all duration-150 hover:shadow-md hover:-translate-y-0.5 active:scale-95"
+                    style={{ borderColor: BD }}>
+                    <div className="text-xs font-bold truncate mb-1" style={{ color: TX }}>{p.name}</div>
+                    <div className="text-[10px] font-mono mb-2" style={{ color: TX2 }}>{p.sku}</div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold" style={{ color: V }}>${parseFloat(p.price).toFixed(2)}</span>
+                      <span className="text-[10px] font-medium" style={{ color: (p.available_stock ?? p.stock) <= 0 ? ERROR : TX2 }}>
+                        {(p.available_stock ?? p.stock) <= 0 ? 'Out of stock' : `${p.available_stock ?? p.stock} left`}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+                {!filteredProducts.length && <div className="col-span-full text-center py-8 text-sm" style={{ color: TX2 }}>No products found</div>}
+              </div>
+            )}
+          </Card>
+
+          {/* Cart Panel */}
+          <Card p={false} className="flex flex-col">
+            <div className="p-4 border-b" style={{ borderColor: BD }}>
+              <h3 className="text-sm font-bold" style={{ color: TX }}>Shopping Cart</h3>
+              <p className="text-xs mt-0.5" style={{ color: TX2 }}>{cart.length} item(s)</p>
+            </div>
+            <div className="flex-1 overflow-y-auto max-h-[300px] p-4 space-y-2">
+              {!cart.length ? (
+                <div className="text-center py-8 text-xs" style={{ color: TX2 }}>Cart is empty. Select products to start.</div>
+              ) : cart.map((item) => (
+                <div key={item.sku} className="flex items-center gap-2 rounded-xl p-2.5 border" style={{ borderColor: BD }}>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-semibold truncate" style={{ color: TX }}>{item.name}</div>
+                    <div className="text-[10px] font-mono" style={{ color: TX2 }}>{item.sku}</div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button onClick={() => updateQty(item.sku, item.quantity - 1)} className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold hover:bg-gray-100" style={{ color: TX2 }}>-</button>
+                    <span className="w-6 text-center text-xs font-bold" style={{ color: TX }}>{item.quantity}</span>
+                    <button onClick={() => updateQty(item.sku, item.quantity + 1)} className="w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold hover:bg-gray-100" style={{ color: TX2 }}>+</button>
+                  </div>
+                  <span className="text-xs font-bold w-16 text-right" style={{ color: V }}>${item.total_price.toFixed(2)}</span>
+                  <button onClick={() => removeFromCart(item.sku)} className="text-gray-300 hover:text-red-400 transition-colors"><X size={12} /></button>
+                </div>
+              ))}
+            </div>
+
+            {/* Totals */}
+            <div className="p-4 border-t space-y-2" style={{ borderColor: BD }}>
+              <div className="flex justify-between text-xs"><span style={{ color: TX2 }}>Subtotal</span><span style={{ color: TX }}>${subtotal.toFixed(2)}</span></div>
+              <div className="flex items-center gap-2">
+                <select value={discountType} onChange={e => setDiscountType(e.target.value as any)} className="text-[10px] border rounded-lg px-1.5 py-1" style={{ borderColor: BD, color: TX2 }}>
+                  <option value="percentage">%</option>
+                  <option value="fixed">$</option>
+                </select>
+                <input type="number" value={discount} onChange={e => setDiscount(parseFloat(e.target.value) || 0)} placeholder="Discount" className="flex-1 text-xs border rounded-lg px-2 py-1" style={{ borderColor: BD, color: TX }} />
+                <span className="text-xs" style={{ color: TX2 }}>${discountAmt.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-xs"><span style={{ color: TX2 }}>Tax (12%)</span><span style={{ color: TX }}>${tax.toFixed(2)}</span></div>
+              <div className="flex justify-between text-sm font-bold pt-1 border-t" style={{ borderColor: BD }}>
+                <span style={{ color: TX }}>Total</span><span style={{ color: V }}>${total.toFixed(2)}</span>
+              </div>
+
+              <div className="pt-2 space-y-2">
+                <input placeholder="Customer name (optional)" value={customerName} onChange={e => setCustomerName(e.target.value)}
+                  className="w-full text-xs border rounded-xl px-3 py-2" style={{ borderColor: BD, color: TX }} />
+                <div className="flex gap-2">
+                  {(['Cash', 'GCash', 'Card'] as const).map(m => (
+                    <button key={m} onClick={() => setPaymentMethod(m)}
+                      className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold border transition-all ${paymentMethod === m ? 'text-white' : ''}`}
+                      style={paymentMethod === m ? { background: V, borderColor: V } : { borderColor: BD, color: TX2 }}>
+                      {m === 'Cash' ? <DollarSign size={12} /> : m === 'GCash' ? <QrCode size={12} /> : <CreditCard size={12} />}
+                      {m}
+                    </button>
+                  ))}
+                </div>
+                {paymentMethod === 'Cash' && (
+                  <input type="number" placeholder="Amount tendered" value={amountTendered} onChange={e => setAmountTendered(e.target.value)}
+                    className="w-full text-xs border rounded-xl px-3 py-2" style={{ borderColor: BD, color: TX }} />
+                )}
+                {paymentMethod === 'Cash' && amountTendered && (
+                  <div className="flex justify-between text-xs font-semibold">
+                    <span style={{ color: change >= 0 ? SUCCESS : ERROR }}>Change</span>
+                    <span style={{ color: change >= 0 ? SUCCESS : ERROR }}>${(Math.abs(change)).toFixed(2)}</span>
+                  </div>
+                )}
+                <PrimaryBtn onClick={handleCheckout} disabled={busy || !cart.length} className="w-full justify-center">
+                  {busy ? 'Processing…' : `Charge $${total.toFixed(2)}`}
+                </PrimaryBtn>
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {activeTab === 'history' && (
+        <Card p={false}>
+          <div className="p-4 border-b" style={{ borderColor: BD }}>
+            <div className="flex items-center gap-2 border rounded-xl px-3 py-2 bg-white max-w-xs" style={{ borderColor: BD }}>
+              <Search size={14} style={{ color: TX2 }} />
+              <input placeholder="Search receipt or customer…" value={historySearch} onChange={e => setHistorySearch(e.target.value)}
+                className="bg-transparent text-xs focus:outline-none flex-1" style={{ color: TX }} />
+            </div>
+          </div>
+          <TableBase headers={["Receipt #", "Customer", "Items", "Total", "Payment", "Date", ""]}>
+            {filteredSales.map((s: any, i: number) => (
+              <TableRow key={s.id || i} last={i === filteredSales.length - 1}>
+                <Td mono>{s.receipt_number}</Td>
+                <td className="px-5 py-3.5 text-sm font-semibold" style={{ color: TX }}>{s.customer_name}</td>
+                <TdSub>{s.item_count} item(s)</TdSub>
+                <td className="px-5 py-3.5 text-sm font-bold" style={{ color: V }}>${parseFloat(s.total || 0).toFixed(2)}</td>
+                <Td><StatusBadge label={s.payment_method || 'Cash'} /></Td>
+                <TdSub>{s.created_at ? new Date(s.created_at).toLocaleString() : ''}</TdSub>
+                <td className="px-5 py-3.5">
+                  <GhostBtn icon={Eye}>View</GhostBtn>
+                </td>
+              </TableRow>
+            ))}
+          </TableBase>
+        </Card>
+      )}
+
+      {activeTab === 'reports' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card>
+            <SectionHead title="Daily / Monthly Sales" subtitle="Sales performance overview" />
+            <div className="space-y-3 mt-2">
+              <div className="flex items-center justify-between rounded-xl p-3 border" style={{ borderColor: BD }}>
+                <span className="text-sm font-semibold" style={{ color: TX }}>Today's Sales</span>
+                <span className="text-lg font-bold" style={{ color: V }}>${filteredSales.reduce((s: number, tx: any) => {
+                  const d = tx.created_at ? new Date(tx.created_at) : null;
+                  return d && new Date().toDateString() === d.toDateString() ? s + parseFloat(tx.total || 0) : s;
+                }, 0).toFixed(2)}</span>
+              </div>
+              <div className="flex items-center justify-between rounded-xl p-3 border" style={{ borderColor: BD }}>
+                <span className="text-sm font-semibold" style={{ color: TX }}>Monthly Total</span>
+                <span className="text-lg font-bold" style={{ color: V }}>${filteredSales.reduce((s: number, tx: any) => {
+                  const d = tx.created_at ? new Date(tx.created_at) : null;
+                  return d && d.getMonth() === new Date().getMonth() && d.getFullYear() === new Date().getFullYear() ? s + parseFloat(tx.total || 0) : s;
+                }, 0).toFixed(2)}</span>
+              </div>
+              <div className="flex items-center justify-between rounded-xl p-3 border" style={{ borderColor: BD }}>
+                <span className="text-sm font-semibold" style={{ color: TX }}>Total Transactions</span>
+                <span className="text-lg font-bold" style={{ color: V }}>{filteredSales.length}</span>
+              </div>
+            </div>
+          </Card>
+          <Card>
+            <SectionHead title="Payment Method Breakdown" subtitle="Revenue by payment type" />
+            <div className="space-y-3 mt-2">
+              {(['Cash', 'GCash', 'Card'] as const).map(m => {
+                const totalByMethod = filteredSales.filter((s: any) => s.payment_method === m).reduce((s: number, tx: any) => s + parseFloat(tx.total || 0), 0);
+                const pct = filteredSales.length ? (totalByMethod / filteredSales.reduce((s: number, tx: any) => s + parseFloat(tx.total || 0), 0)) * 100 : 0;
+                return (
+                  <div key={m} className="rounded-xl p-3 border" style={{ borderColor: BD }}>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-semibold" style={{ color: TX }}>{m}</span>
+                      <span className="text-xs font-bold" style={{ color: V }}>${totalByMethod.toFixed(2)}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full" style={{ background: BD }}>
+                      <div className="h-full rounded-full" style={{ width: `${pct}%`, background: V }} />
+                    </div>
+                    <div className="text-[10px] mt-0.5" style={{ color: TX2 }}>{pct.toFixed(1)}% of revenue</div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReservationsPage({ data }: { data: ReturnType<typeof useData> }) {
+  const { reservations, merchandise, refresh } = data;
+  const [showModal, setShowModal] = useState(false);
+  const [showDetails, setShowDetails] = useState<any>(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [form, setForm] = useState({
+    customer_name: '', customer_email: '', customer_phone: '',
+    reservation_date: '', pickup_date: '', notes: '', items: [] as any[],
+  });
+  const [productSearch, setProductSearch] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const filtered = reservations.filter((r: any) => {
+    const matchSearch = !search || r.reservation_number?.toLowerCase().includes(search.toLowerCase()) ||
+      r.customer_name?.toLowerCase().includes(search.toLowerCase()) ||
+      r.customer_phone?.includes(search);
+    const matchStatus = !statusFilter || r.status === statusFilter;
+    return matchSearch && matchStatus;
+  });
+
+  const addReservationItem = (product: any) => {
+    const existing = form.items.find(i => i.sku === product.sku);
+    if (existing) {
+      setForm(f => ({ ...f, items: f.items.map(i => i.sku === product.sku ? { ...i, quantity: i.quantity + 1, total_price: (i.quantity + 1) * i.unit_price } : i) }));
+    } else {
+      setForm(f => ({ ...f, items: [...f.items, { sku: product.sku, name: product.name, quantity: 1, unit_price: parseFloat(product.price), total_price: parseFloat(product.price) }] }));
+    }
+  };
+
+  const updateResItemQty = (sku: string, qty: number) => {
+    if (qty <= 0) { setForm(f => ({ ...f, items: f.items.filter(i => i.sku !== sku) })); return; }
+    setForm(f => ({ ...f, items: f.items.map(i => i.sku === sku ? { ...i, quantity: qty, total_price: qty * i.unit_price } : i) }));
+  };
+
+  const handleCreateReservation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.customer_name) return alert('Customer name is required');
+    if (!form.reservation_date) return alert('Reservation date is required');
+    if (!form.items.length) return alert('At least one product is required');
+    setBusy(true);
+    try {
+      await apiFetch('/reservations', {
+        method: 'POST',
+        body: JSON.stringify(form),
+      });
+      setShowModal(false);
+      setForm({ customer_name: '', customer_email: '', customer_phone: '', reservation_date: '', pickup_date: '', notes: '', items: [] });
+      refresh();
+    } catch (err: any) { alert(err.message); }
+    setBusy(false);
+  };
+
+  const updateStatus = async (id: number, status: string) => {
+    try {
+      await apiFetch(`/reservations/${id}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status }),
+      });
+      if (status === 'Completed') {
+        const result = await apiFetch<any>(`/reservations/${id}`);
+        setShowDetails(result);
+      }
+      refresh();
+    } catch (err: any) { alert(err.message); }
+  };
+
+  const merchForSearch = merchandise.length ? merchandise : [];
+
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Customer Reservations" subtitle="Manage product reservations, pickup scheduling, and status tracking">
+        <PrimaryBtn icon={Plus} onClick={() => setShowModal(true)}>New Reservation</PrimaryBtn>
+      </PageHeader>
+
+      {/* Summary */}
+      <div className="grid grid-cols-5 gap-3">
+        {['Pending', 'Confirmed', 'Ready', 'Completed', 'Cancelled'].map(status => {
+          const count = reservations.filter((r: any) => r.status === status).length;
+          const cfg = statusCfg[status] || { bg: '#F3F4F6', text: '#6B7280', dot: '#9CA3AF' };
+          return (
+            <Card key={status} className="text-center">
+              <div className="text-2xl font-bold" style={{ color: TX }}>{count}</div>
+              <div className="text-xs mt-1 font-medium" style={{ color: TX2 }}>{status}</div>
+              <div className="w-2 h-2 rounded-full mx-auto mt-1" style={{ background: cfg.dot }} />
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-2 border rounded-xl px-3 py-2 bg-white flex-1 min-w-[200px] max-w-xs" style={{ borderColor: BD }}>
+          <Search size={14} style={{ color: TX2 }} />
+          <input placeholder="Search by number, name, or phone…" value={search} onChange={e => setSearch(e.target.value)}
+            className="bg-transparent text-xs focus:outline-none flex-1" style={{ color: TX }} />
+        </div>
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
+          className="border rounded-xl px-3 py-2 text-xs" style={{ borderColor: BD, color: TX2 }}>
+          <option value="">All Statuses</option>
+          <option value="Pending">Pending</option>
+          <option value="Confirmed">Confirmed</option>
+          <option value="Ready">Ready</option>
+          <option value="Completed">Completed</option>
+          <option value="Cancelled">Cancelled</option>
+        </select>
+      </div>
+
+      {/* Table */}
+      <Card p={false}>
+        <TableBase headers={["Reservation #", "Customer", "Contact", "Date", "Pickup", "Items", "Status", ""]}>
+          {filtered.map((r: any, i: number) => (
+            <TableRow key={r.id || i} last={i === filtered.length - 1}>
+              <Td mono>{r.reservation_number}</Td>
+              <td className="px-5 py-3.5 text-sm font-semibold" style={{ color: TX }}>{r.customer_name}</td>
+              <td className="px-5 py-3.5">
+                <div className="text-xs" style={{ color: TX2 }}>{r.customer_phone || r.customer_email || '—'}</div>
+              </td>
+              <TdSub>{r.reservation_date ? new Date(r.reservation_date).toLocaleDateString() : '—'}</TdSub>
+              <TdSub>{r.pickup_date ? new Date(r.pickup_date).toLocaleDateString() : '—'}</TdSub>
+              <TdSub>{r.item_count || 0} item(s)</TdSub>
+              <Td><StatusBadge label={r.status} /></Td>
+              <td className="px-5 py-3.5">
+                <div className="flex items-center gap-1">
+                  <GhostBtn icon={Eye} onClick={() => { setShowDetails(r); (async () => { try { const d = await apiFetch<any>(`/reservations/${r.id}`); setShowDetails(d); } catch {} })(); }}>View</GhostBtn>
+                  <button className="text-gray-400 hover:text-gray-600 transition-colors" aria-label="More options"><MoreHorizontal size={14} /></button>
+                </div>
+              </td>
+            </TableRow>
+          ))}
+        </TableBase>
+      </Card>
+
+      {/* Details Modal */}
+      {showDetails && (
+        <Modal title={`Reservation: ${showDetails.reservation_number || showDetails.reservation_number}`} onClose={() => setShowDetails(null)}>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div><span className="text-xs font-medium" style={{ color: TX2 }}>Customer</span><div className="text-sm font-semibold mt-0.5" style={{ color: TX }}>{showDetails.customer_name}</div></div>
+              <div><span className="text-xs font-medium" style={{ color: TX2 }}>Status</span><div className="mt-0.5"><StatusBadge label={showDetails.status} /></div></div>
+              <div><span className="text-xs font-medium" style={{ color: TX2 }}>Reservation Date</span><div className="text-sm mt-0.5" style={{ color: TX }}>{showDetails.reservation_date ? new Date(showDetails.reservation_date).toLocaleDateString() : '—'}</div></div>
+              <div><span className="text-xs font-medium" style={{ color: TX2 }}>Pickup Date</span><div className="text-sm mt-0.5" style={{ color: TX }}>{showDetails.pickup_date ? new Date(showDetails.pickup_date).toLocaleDateString() : '—'}</div></div>
+            </div>
+            {showDetails.items && showDetails.items.length > 0 && (
+              <div>
+                <span className="text-xs font-semibold" style={{ color: TX2 }}>Items</span>
+                <div className="mt-1 space-y-1">
+                  {showDetails.items.map((item: any, i: number) => (
+                    <div key={i} className="flex justify-between text-xs rounded-lg p-2" style={{ background: BG }}>
+                      <span style={{ color: TX }}>{item.name} x{item.quantity}</span>
+                      <span className="font-semibold" style={{ color: V }}>${parseFloat(item.total_price || 0).toFixed(2)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {showDetails.notes && <div><span className="text-xs font-medium" style={{ color: TX2 }}>Notes</span><div className="text-sm mt-0.5" style={{ color: TX }}>{showDetails.notes}</div></div>}
+            {showDetails.status !== 'Completed' && showDetails.status !== 'Cancelled' && (
+              <div className="flex flex-wrap gap-2 pt-2 border-t" style={{ borderColor: BD }}>
+                {showDetails.status === 'Pending' && <PrimaryBtn size="sm" onClick={() => { updateStatus(showDetails.id, 'Confirmed'); setShowDetails(null); }}>Confirm</PrimaryBtn>}
+                {showDetails.status === 'Confirmed' && <PrimaryBtn size="sm" onClick={() => { updateStatus(showDetails.id, 'Ready'); setShowDetails(null); }}>Mark Ready</PrimaryBtn>}
+                {showDetails.status === 'Ready' && <PrimaryBtn size="sm" onClick={() => { updateStatus(showDetails.id, 'Completed'); setShowDetails(null); }}>Complete & Convert to Sale</PrimaryBtn>}
+                <SecondaryBtn size="sm" onClick={() => { updateStatus(showDetails.id, 'Cancelled'); setShowDetails(null); }}>Cancel Reservation</SecondaryBtn>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* Create Modal */}
+      {showModal && (
+        <Modal title="New Reservation" onClose={() => { setShowModal(false); setProductSearch(''); }}>
+          <form onSubmit={handleCreateReservation} className="space-y-4">
+            <div><label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Customer Name *</label>
+              <input required value={form.customer_name} onChange={e => setForm(f => ({ ...f, customer_name: e.target.value }))} className="w-full px-3 py-2 rounded-xl border text-sm" style={{ borderColor: BD, color: TX }} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Email</label>
+                <input type="email" value={form.customer_email} onChange={e => setForm(f => ({ ...f, customer_email: e.target.value }))} className="w-full px-3 py-2 rounded-xl border text-sm" style={{ borderColor: BD, color: TX }} /></div>
+              <div><label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Phone</label>
+                <input value={form.customer_phone} onChange={e => setForm(f => ({ ...f, customer_phone: e.target.value }))} className="w-full px-3 py-2 rounded-xl border text-sm" style={{ borderColor: BD, color: TX }} /></div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Reservation Date *</label>
+                <input type="date" required value={form.reservation_date} onChange={e => setForm(f => ({ ...f, reservation_date: e.target.value }))} className="w-full px-3 py-2 rounded-xl border text-sm" style={{ borderColor: BD, color: TX }} /></div>
+              <div><label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Pickup Date</label>
+                <input type="date" value={form.pickup_date} onChange={e => setForm(f => ({ ...f, pickup_date: e.target.value }))} className="w-full px-3 py-2 rounded-xl border text-sm" style={{ borderColor: BD, color: TX }} /></div>
+            </div>
+
+            {/* Product selection */}
+            <div>
+              <label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Products *</label>
+              <div className="flex items-center gap-2 border rounded-xl px-3 py-2 mb-2" style={{ borderColor: BD }}>
+                <Search size={12} style={{ color: TX2 }} />
+                <input placeholder="Search products to add…" value={productSearch} onChange={e => setProductSearch(e.target.value)}
+                  className="bg-transparent text-xs focus:outline-none flex-1" style={{ color: TX }} />
+              </div>
+              {productSearch && (
+                <div className="max-h-32 overflow-y-auto border rounded-xl mb-2" style={{ borderColor: BD }}>
+                  {merchForSearch.filter((m: any) => m.status === 'Active' && (m.name?.toLowerCase().includes(productSearch.toLowerCase()) || m.sku?.toLowerCase().includes(productSearch.toLowerCase()))).slice(0, 5).map((m: any) => (
+                    <button key={m.sku} type="button" onClick={() => { addReservationItem(m); setProductSearch(''); }}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-violet-50 transition-colors flex justify-between" style={{ color: TX }}>
+                      <span className="font-medium">{m.name}</span>
+                      <span style={{ color: V }}>${parseFloat(m.price).toFixed(2)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {form.items.length > 0 && (
+                <div className="space-y-1">
+                  {form.items.map((item, i) => (
+                    <div key={item.sku} className="flex items-center gap-2 rounded-lg p-2" style={{ background: BG }}>
+                      <span className="flex-1 text-xs" style={{ color: TX }}>{item.name}</span>
+                      <div className="flex items-center gap-1">
+                        <button type="button" onClick={() => updateResItemQty(item.sku, item.quantity - 1)} className="w-5 h-5 rounded flex items-center justify-center text-xs hover:bg-gray-200" style={{ color: TX2 }}>-</button>
+                        <span className="text-xs font-semibold w-5 text-center" style={{ color: TX }}>{item.quantity}</span>
+                        <button type="button" onClick={() => updateResItemQty(item.sku, item.quantity + 1)} className="w-5 h-5 rounded flex items-center justify-center text-xs hover:bg-gray-200" style={{ color: TX2 }}>+</button>
+                      </div>
+                      <span className="text-xs font-semibold w-16 text-right" style={{ color: V }}>${(item.quantity * item.unit_price).toFixed(2)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div><label className="block text-xs font-semibold mb-1" style={{ color: TX2 }}>Notes</label>
+              <textarea rows={2} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} className="w-full px-3 py-2 rounded-xl border text-sm" style={{ borderColor: BD, color: TX }} /></div>
+
+            <button type="submit" disabled={busy} className="w-full py-2.5 rounded-xl text-sm font-bold text-white" style={{ background: busy ? '#9CA3AF' : V }}>{busy ? 'Creating…' : 'Create Reservation'}</button>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 function PlaceholderPage({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div className="flex flex-col items-center justify-center h-80 gap-4">
@@ -1739,6 +2317,8 @@ export default function App() {
   const renderPage = () => {
     switch (active) {
       case "dashboard": return <DashboardPage data={data} />;
+      case "pos": return <PosPage data={data} />;
+      case "reservations": return <ReservationsPage data={data} />;
       case "sales": return <SalesPage data={data} />;
       case "inventory": return <InventoryPage data={data} />;
       case "merchandise": return <MerchandisePage data={data} />;
